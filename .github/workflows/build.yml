@@ -48,15 +48,12 @@ jobs:
           key: dl-feeds-${{ hashFiles('feeds.conf.default') }}
           restore-keys: dl-feeds-
 
-      - name: Cache staging
+      - name: Cache toolchain
         uses: actions/cache@v4
         with:
-          path: |
-            staging_dir/host
-            staging_dir/hostpkg
-            staging_dir/toolchain-aarch64_cortex-a53_gcc_*
-          key: staging-${{ hashFiles('configs/xg040g.config', 'target/linux/airoha/Makefile', 'target/linux/generic/kernel-*') }}
-          restore-keys: staging-
+          path: staging_dir/toolchain-aarch64_cortex-a53_gcc-*
+          key: toolchain-${{ hashFiles('configs/xg040g.config', 'include/kernel*.mk') }}
+          restore-keys: toolchain-
 
       - name: Update feeds
         run: |
@@ -73,6 +70,14 @@ jobs:
 
       - name: Download sources
         run: make -j$(nproc) download
+
+      - name: Build host tools
+        if: ${{ inputs.mode == 'kernel' || github.event_name == 'push' }}
+        run: make -j$(nproc) V=s tools/install 2>&1 | tail -n 6
+
+      - name: Build toolchain
+        if: ${{ inputs.mode == 'kernel' || github.event_name == 'push' }}
+        run: make -j$(nproc) V=s toolchain/install 2>&1 | tail -n 6
 
       - name: Build kernel only
         if: ${{ inputs.mode == 'kernel' || github.event_name == 'push' }}
