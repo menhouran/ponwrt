@@ -1,0 +1,24 @@
+Subject: [PATCH] partitions/efi: apply Linux code style
+
+Apply Linux kernel code style to is_pte_valid() so the helper matches the
+rest of block/partitions/efi.c on 7.3.
+---
+--- a/block/partitions/efi.c
++++ b/block/partitions/efi.c
+@@ -456,13 +456,12 @@
+  *
+  * Description: returns 1 if valid,  0 on error.
+  */
+-static inline int
+-is_pte_valid(const gpt_entry *pte, const u64 lastlba)
++static inline int is_pte_valid(const gpt_entry *pte, const u64 lastlba)
+ {
+ 	if ((!efi_guidcmp(pte->partition_type_guid, NULL_GUID)) ||
+ 	    le64_to_cpu(pte->starting_lba) > le64_to_cpu(pte->ending_lba) ||
+-	    le64_to_cpu(pte->starting_lba) > lastlba         ||
+-	    le64_to_cpu(pte->ending_lba)   > lastlba)
++	    le64_to_cpu(pte->starting_lba) > lastlba ||
++	    le64_to_cpu(pte->ending_lba) > lastlba)
+ 		return 0;
+ 	return 1;
+ }

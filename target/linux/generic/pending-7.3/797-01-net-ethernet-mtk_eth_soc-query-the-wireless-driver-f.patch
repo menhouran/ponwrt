@@ -1,62 +1,31 @@
-From: Felix Fietkau <nbd@nbd.name>
-Date: Sun, 30 Aug 2026 01:44:29 +0200
-Subject: [PATCH] net: ethernet: mtk_eth_soc: query the wireless driver for the
- flow TID
-
-Packets that the PPE forwards to a WLAN station bypass the wireless
-stack, so the SCS and MSCS rules of the station are not applied to
-them. Query the wireless driver for the user priority of a flow before
-the entry is bound, and store the result in the TID field of the WINFO
-data. Only netsys v3 has this field.
-
-The query happens in __mtk_ppe_check_skb(), because that is the only
-place where the flow of an entry is known for both rule based entries
-and the learned subflows of a bridge entry. The flow description is
-built from the FOE entry and only includes the fields that the entry
-matches on, since one answer has to be valid for every packet that hits
-the entry. This leaves out the DSCP, which varies per packet, and the
-ports of 3-tuple entries. If the driver cannot answer with the fields
-provided, the entry stays unbound.
-
-The DSCP of the packet that binds the entry is passed along for the
-QoS map fallback, so that a flow without a matching rule gets the
-priority that the software path gives its frames, instead of TID 0.
-
-Add a flush callback for the wireless driver to use when the rules of
-a station change, or when the learned priority of one flow changes. It
-unbinds the matching entries of that station, so that the next packet
-binds them again with a fresh query. A bridge entry has no hardware
-entry of its own, so its subflows are removed instead and learned
-again. The wireless driver selects the entries, since matching a flow
-key needs cfg80211.
-
-An AP learns the priority of an MSCS flow from its uplink frames, which
-an offloaded uplink keeps from the wireless stack. A flush of a station
-therefore also unbinds the flows that come from it. An entry records
-the station when the WED receive path binds it. The flow key of the
-wireless driver describes the frames to the station, so the match
-callback learns whether an entry carries the frames of the station. For
-such an entry the flow description takes the tuple before NAT, as the
-station sent it. A routed entry holds the MAC addresses of the next hop,
-so its description leaves them out.
-
-The query runs in the receive path, where hw_lock cannot be taken.
-Publish the WED device for it through a separate RCU protected pointer,
-which is cleared and synchronised before the device is detached.
-
-Signed-off-by: Felix Fietkau <nbd@nbd.name>
-
+diff --git a/drivers/net/ethernet/mediatek/mtk_eth_soc.c b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+index 67d18e5..bfd79c8 100644
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+@@ -2607,7 +2607,7 @@ static int mtk_poll_rx(struct napi_struct *napi, int budget,
+ 		}
+ 
+ 		if (reason == MTK_PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED)
+-			mtk_ppe_check_skb(eth->ppe[ppe_idx], skb, hash);
++			mtk_ppe_check_skb(eth->ppe[ppe_idx], skb, hash, -1, 0);
+ 
+ 		skb_record_rx_queue(skb, 0);
+ 		napi_gro_receive(napi, skb);
+diff --git a/drivers/net/ethernet/mediatek/mtk_eth_soc.h b/drivers/net/ethernet/mediatek/mtk_eth_soc.h
+index 7b22744..01366ae 100644
 --- a/drivers/net/ethernet/mediatek/mtk_eth_soc.h
 +++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.h
-@@ -1576,6 +1576,8 @@
+@@ -1577,6 +1577,8 @@ int mtk_gmac_usxgmii_path_setup(struct mtk_eth *eth, int mac_id);
  int mtk_eth_offload_init(struct mtk_eth *eth, u8 id);
  int mtk_eth_setup_tc(struct net_device *dev, enum tc_setup_type type,
  		     void *type_data);
 +void mtk_flow_offload_unbind_wcid(struct mtk_eth *eth, int wed_index, u16 wcid,
 +				  struct mtk_flow_match *match);
  int mtk_flow_offload_cmd(struct mtk_eth *eth, struct flow_cls_offload *cls,
- 			 int ppe_index);
- void mtk_flow_offload_cleanup(struct mtk_eth *eth, struct list_head *list);
+ int mtk_flow_offload_idle_wcid(struct mtk_eth *eth, int wed_index, u16 wcid,
+ 			       const struct mtk_flow_match *match);
+diff --git a/drivers/net/ethernet/mediatek/mtk_ppe.c b/drivers/net/ethernet/mediatek/mtk_ppe.c
+index 5022966..ec4ff6a 100644
 --- a/drivers/net/ethernet/mediatek/mtk_ppe.c
 +++ b/drivers/net/ethernet/mediatek/mtk_ppe.c
 @@ -9,11 +9,13 @@
@@ -73,7 +42,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #include "mtk_ppe.h"
  #include "mtk_ppe_regs.h"
  
-@@ -475,6 +477,160 @@
+@@ -475,6 +477,160 @@ int mtk_foe_entry_set_wdma(struct mtk_eth *eth, struct mtk_foe_entry *entry,
  	return 0;
  }
  
@@ -234,10 +203,11 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int mtk_foe_entry_set_queue(struct mtk_eth *eth, struct mtk_foe_entry *entry,
  			    unsigned int queue)
  {
-@@ -522,6 +678,22 @@
+@@ -521,6 +677,22 @@ mtk_flow_entry_match(struct mtk_eth *eth, struct mtk_flow_entry *entry,
+ 	return !memcmp(&entry->data.data, &data->data, len - 4);
  }
  
- static void
++static void
 +__mtk_foe_entry_unbind(struct mtk_ppe *ppe, struct mtk_flow_entry *entry)
 +{
 +	struct mtk_foe_entry *hwe;
@@ -253,11 +223,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	entry->hash = 0xffff;
 +}
 +
-+static void
+ static void
  __mtk_foe_entry_clear(struct mtk_ppe *ppe, struct mtk_flow_entry *entry,
  		      bool set_state)
- {
-@@ -536,14 +708,8 @@
+@@ -536,14 +708,8 @@ __mtk_foe_entry_clear(struct mtk_ppe *ppe, struct mtk_flow_entry *entry,
  		return;
  	}
  
@@ -274,7 +243,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	entry->hash = 0xffff;
  
  	if (entry->type != MTK_FLOW_TYPE_L2_SUBFLOW)
-@@ -554,6 +720,66 @@
+@@ -554,6 +720,66 @@ __mtk_foe_entry_clear(struct mtk_ppe *ppe, struct mtk_flow_entry *entry,
  	kfree(entry);
  }
  
@@ -341,7 +310,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int __mtk_foe_entry_idle_time(struct mtk_ppe *ppe, u32 ib1)
  {
  	u32 ib1_ts_mask = mtk_get_ib1_ts_mask(ppe->eth);
-@@ -748,7 +974,7 @@
+@@ -748,7 +974,7 @@ int mtk_foe_entry_commit(struct mtk_ppe *ppe, struct mtk_flow_entry *entry)
  
  static void
  mtk_foe_entry_commit_subflow(struct mtk_ppe *ppe, struct mtk_flow_entry *entry,
@@ -350,7 +319,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	const struct mtk_soc_data *soc = ppe->eth->soc;
  	struct mtk_flow_entry *flow_info;
-@@ -763,9 +989,12 @@
+@@ -763,9 +989,12 @@ mtk_foe_entry_commit_subflow(struct mtk_ppe *ppe, struct mtk_flow_entry *entry,
  
  	flow_info->type = MTK_FLOW_TYPE_L2_SUBFLOW;
  	flow_info->hash = hash;
@@ -366,7 +335,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	hwe = mtk_foe_get_entry(ppe, hash);
  	memcpy(&flow_info->data, hwe, soc->foe_entry_size);
-@@ -784,10 +1013,20 @@
+@@ -784,10 +1013,20 @@ mtk_foe_entry_commit_subflow(struct mtk_ppe *ppe, struct mtk_flow_entry *entry,
  
  	*mtk_foe_entry_ib2(ppe->eth, &flow_info->data) = entry->data.bridge.ib2;
  
@@ -388,24 +357,24 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	const struct mtk_soc_data *soc = ppe->eth->soc;
  	struct hlist_head *head = &ppe->foe_flow[hash / soc->hash_offset];
-@@ -799,6 +1038,7 @@
+@@ -799,6 +1038,7 @@ void __mtk_ppe_check_skb(struct mtk_ppe *ppe, struct sk_buff *skb, u16 hash)
  	struct ethhdr *eh;
  	bool found = false;
  	int entry_len;
 +	int dscp;
  	u8 *tag;
  
- 	spin_lock_bh(&ppe_lock);
-@@ -809,6 +1049,8 @@
+ #if IS_ENABLED(CONFIG_NET_DSA)
+@@ -823,6 +1063,8 @@ void __mtk_ppe_check_skb(struct mtk_ppe *ppe, struct sk_buff *skb, u16 hash)
  	entry_len = mtk_flow_entry_match_len(ppe->eth, hwe);
  	memcpy(&foe, hwe, entry_len);
  
 +	dscp = mtk_ppe_skb_dscp(skb);
 +
  	hlist_for_each_entry_safe(entry, n, head, list) {
- 		if (found ||
- 		    !mtk_flow_entry_match(ppe->eth, entry, &foe, entry_len)) {
-@@ -817,9 +1059,16 @@
+ 		if (entry->type == MTK_FLOW_TYPE_L2_SUBFLOW) {
+ 			if (entry->hash != hash)
+@@ -839,9 +1081,16 @@ void __mtk_ppe_check_skb(struct mtk_ppe *ppe, struct sk_buff *skb, u16 hash)
  			continue;
  		}
  
@@ -423,7 +392,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  
  	if (found)
-@@ -856,7 +1105,8 @@
+@@ -896,7 +1145,8 @@ void __mtk_ppe_check_skb(struct mtk_ppe *ppe, struct sk_buff *skb, u16 hash)
  	if (!entry)
  		goto out;
  
@@ -433,6 +402,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  out:
  	spin_unlock_bh(&ppe_lock);
+diff --git a/drivers/net/ethernet/mediatek/mtk_ppe.h b/drivers/net/ethernet/mediatek/mtk_ppe.h
+index e79f14d..c7dfe0b 100644
 --- a/drivers/net/ethernet/mediatek/mtk_ppe.h
 +++ b/drivers/net/ethernet/mediatek/mtk_ppe.h
 @@ -8,6 +8,17 @@
@@ -453,7 +424,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #define MTK_PPE_ENTRIES_SHIFT		4
  #define MTK_PPE_ENTRIES			(1024 << MTK_PPE_ENTRIES_SHIFT)
  #define MTK_PPE_HASH_MASK		(MTK_PPE_ENTRIES - 1)
-@@ -303,8 +314,11 @@
+@@ -303,8 +314,11 @@ struct mtk_flow_entry {
  	};
  	u8 type;
  	s8 wed_index;
@@ -465,7 +436,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct mtk_foe_entry data;
  	struct rhash_head node;
  	unsigned long cookie;
-@@ -357,10 +371,12 @@
+@@ -357,10 +371,12 @@ int mtk_ppe_stop(struct mtk_ppe *ppe);
  int mtk_ppe_prepare_reset(struct mtk_ppe *ppe);
  struct mtk_foe_accounting *mtk_ppe_mib_entry_read(struct mtk_ppe *ppe, u16 index);
  
@@ -480,7 +451,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	u16 now, diff;
  
-@@ -376,7 +392,7 @@
+@@ -376,7 +392,7 @@ mtk_ppe_check_skb(struct mtk_ppe *ppe, struct sk_buff *skb, u16 hash)
  		return;
  
  	ppe->foe_check_time[hash] = now;
@@ -489,7 +460,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  int mtk_foe_entry_prepare(struct mtk_eth *eth, struct mtk_foe_entry *entry,
-@@ -405,6 +421,8 @@
+@@ -405,6 +421,8 @@ int mtk_foe_entry_set_queue(struct mtk_eth *eth, struct mtk_foe_entry *entry,
  			    unsigned int queue);
  int mtk_foe_entry_commit(struct mtk_ppe *ppe, struct mtk_flow_entry *entry);
  void mtk_foe_entry_clear(struct mtk_ppe *ppe, struct mtk_flow_entry *entry);
@@ -498,9 +469,11 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int mtk_ppe_debugfs_init(struct mtk_ppe *ppe, int index);
  void mtk_foe_entry_get_stats(struct mtk_ppe *ppe, struct mtk_flow_entry *entry,
  			     int *idle);
+diff --git a/drivers/net/ethernet/mediatek/mtk_ppe_offload.c b/drivers/net/ethernet/mediatek/mtk_ppe_offload.c
+index cca7905..8c808d8 100644
 --- a/drivers/net/ethernet/mediatek/mtk_ppe_offload.c
 +++ b/drivers/net/ethernet/mediatek/mtk_ppe_offload.c
-@@ -227,7 +227,7 @@
+@@ -232,7 +232,7 @@ mtk_flow_get_dsa_port(struct net_device **dev, u16 *push_vid)
  static int
  mtk_flow_set_output_device(struct mtk_eth *eth, struct mtk_foe_entry *foe,
  			   struct net_device *dev, const u8 *dest_mac,
@@ -509,7 +482,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct mtk_wdma_info info = {};
  	struct mtk_mac *mac;
-@@ -255,6 +255,7 @@
+@@ -260,6 +260,7 @@ mtk_flow_set_output_device(struct mtk_eth *eth, struct mtk_foe_entry *foe,
  			pse_port = 3;
  		}
  		*wed_index = info.wdma_idx;
@@ -517,7 +490,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		goto out;
  	}
  
-@@ -322,6 +323,7 @@
+@@ -327,6 +328,7 @@ mtk_flow_offload_replace(struct mtk_eth *eth, struct flow_cls_offload *f,
  	int offload_type = 0;
  	int wed_index = -1;
  	u16 addr_type = 0;
@@ -525,7 +498,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u8 l4proto = 0;
  	int err = 0;
  	int i;
-@@ -540,7 +542,7 @@
+@@ -545,7 +547,7 @@ mtk_flow_offload_replace(struct mtk_eth *eth, struct flow_cls_offload *f,
  		mtk_foe_entry_set_pppoe(eth, &foe, data.pppoe.sid);
  
  	err = mtk_flow_set_output_device(eth, &foe, odev, data.eth.h_dest,
@@ -534,7 +507,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (err)
  		return err;
  
-@@ -554,7 +556,9 @@
+@@ -559,7 +561,9 @@ mtk_flow_offload_replace(struct mtk_eth *eth, struct flow_cls_offload *f,
  	entry->cookie = f->cookie;
  	memcpy(&entry->data, &foe, sizeof(entry->data));
  	entry->wed_index = wed_index;
@@ -544,8 +517,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	err = mtk_foe_entry_commit(eth->ppe[entry->ppe_index], entry);
  	if (err < 0)
-@@ -645,6 +649,66 @@
- 	return err;
+@@ -680,6 +684,66 @@ int mtk_flow_offload_idle_wcid(struct mtk_eth *eth, int wed_index, u16 wcid,
+ 	return data.idle;
  }
  
 +/* @rx is set for an entry that carries the frames of the station */
@@ -611,6 +584,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int
  mtk_eth_setup_tc_block_cb(enum tc_setup_type type, void *type_data, void *cb_priv)
  {
+diff --git a/drivers/net/ethernet/mediatek/mtk_wed.c b/drivers/net/ethernet/mediatek/mtk_wed.c
+index 84f9022..c2dfa63 100644
 --- a/drivers/net/ethernet/mediatek/mtk_wed.c
 +++ b/drivers/net/ethernet/mediatek/mtk_wed.c
 @@ -51,6 +51,9 @@
@@ -623,7 +598,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  struct mtk_wed_flow_block_priv {
  	struct mtk_wed_hw *hw;
  	struct net_device *dev;
-@@ -522,6 +525,8 @@
+@@ -522,6 +525,8 @@ mtk_wed_assign(struct mtk_wed_device *dev)
  
  out:
  	hw->wed_dev = dev;
@@ -632,7 +607,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return hw;
  }
  
-@@ -1137,6 +1142,9 @@
+@@ -1153,6 +1158,9 @@ __mtk_wed_detach(struct mtk_wed_device *dev)
  {
  	struct mtk_wed_hw *hw = dev->hw;
  
@@ -642,7 +617,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	mtk_wed_deinit(dev);
  
  	mtk_wdma_rx_reset(dev);
-@@ -1172,6 +1180,24 @@
+@@ -1187,6 +1195,24 @@ __mtk_wed_detach(struct mtk_wed_device *dev)
  	hw->wed_dev = NULL;
  }
  
@@ -667,7 +642,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void
  mtk_wed_detach(struct mtk_wed_device *dev)
  {
-@@ -1971,7 +1997,7 @@
+@@ -1983,7 +2009,7 @@ mtk_wed_wdma_tx_ring_setup(struct mtk_wed_device *dev, int idx, int size,
  
  static void
  mtk_wed_ppe_check(struct mtk_wed_device *dev, struct sk_buff *skb,
@@ -676,7 +651,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct mtk_eth *eth = dev->hw->eth;
  	struct ethhdr *eh;
-@@ -1985,7 +2011,22 @@
+@@ -1997,7 +2023,22 @@ mtk_wed_ppe_check(struct mtk_wed_device *dev, struct sk_buff *skb,
  	skb_set_mac_header(skb, 0);
  	eh = eth_hdr(skb);
  	skb->protocol = eh->h_proto;
@@ -699,8 +674,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	mtk_flow_offload_unbind_wcid(dev->hw->eth, dev->hw->index, wcid, &m);
  }
  
- static void
-@@ -2825,6 +2866,7 @@
+ static int
+@@ -2839,6 +2880,7 @@ void mtk_wed_add_hw(struct device_node *np, struct mtk_eth *eth,
  		.rro_rx_ring_setup = mtk_wed_rro_rx_ring_setup,
  		.msdu_pg_rx_ring_setup = mtk_wed_msdu_pg_rx_ring_setup,
  		.ind_rx_ring_setup = mtk_wed_ind_rx_ring_setup,
@@ -708,9 +683,11 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	};
  	struct device_node *eth_np = eth->dev->of_node;
  	struct platform_device *pdev;
+diff --git a/drivers/net/ethernet/mediatek/mtk_wed.h b/drivers/net/ethernet/mediatek/mtk_wed.h
+index b49aee9..aa7f195 100644
 --- a/drivers/net/ethernet/mediatek/mtk_wed.h
 +++ b/drivers/net/ethernet/mediatek/mtk_wed.h
-@@ -185,6 +185,8 @@
+@@ -185,6 +185,8 @@ void mtk_wed_add_hw(struct device_node *np, struct mtk_eth *eth,
  void mtk_wed_exit(void);
  int mtk_wed_flow_add(int index);
  void mtk_wed_flow_remove(int index);
@@ -719,7 +696,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void mtk_wed_fe_reset(void);
  void mtk_wed_fe_reset_complete(void);
  #else
-@@ -206,6 +208,13 @@
+@@ -206,6 +208,13 @@ static inline void mtk_wed_flow_remove(int index)
  {
  }
  
@@ -733,6 +710,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static inline void mtk_wed_fe_reset(void)
  {
  }
+diff --git a/include/linux/soc/mediatek/mtk_wed.h b/include/linux/soc/mediatek/mtk_wed.h
+index 78335f2..c7513f8 100644
 --- a/include/linux/soc/mediatek/mtk_wed.h
 +++ b/include/linux/soc/mediatek/mtk_wed.h
 @@ -16,6 +16,7 @@
@@ -743,7 +722,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  enum mtk_wed_wo_cmd {
  	MTK_WED_WO_CMD_WED_CFG,
-@@ -188,6 +189,9 @@
+@@ -188,6 +189,9 @@ struct mtk_wed_device {
  					   struct mtk_wed_wo_rx_stats *stats);
  		int (*reset)(struct mtk_wed_device *wed);
  		void (*reset_complete)(struct mtk_wed_device *wed);
@@ -753,7 +732,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	} wlan;
  #endif
  };
-@@ -204,7 +208,7 @@
+@@ -204,7 +208,7 @@ struct mtk_wed_ops {
  			  void *data, int len);
  	void (*detach)(struct mtk_wed_device *dev);
  	void (*ppe_check)(struct mtk_wed_device *dev, struct sk_buff *skb,
@@ -762,7 +741,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	void (*stop)(struct mtk_wed_device *dev);
  	void (*start)(struct mtk_wed_device *dev, u32 irq_mask);
-@@ -225,6 +229,10 @@
+@@ -225,6 +229,10 @@ struct mtk_wed_ops {
  				      void __iomem *regs);
  	int (*ind_rx_ring_setup)(struct mtk_wed_device *dev,
  				 void __iomem *regs);
@@ -773,7 +752,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  extern const struct mtk_wed_ops __rcu *mtk_soc_wed_ops;
-@@ -288,8 +296,8 @@
+@@ -292,8 +300,8 @@ static inline bool mtk_wed_is_amsdu_supported(struct mtk_wed_device *dev)
  	(_dev)->ops->irq_set_mask(_dev, _mask)
  #define mtk_wed_device_rx_ring_setup(_dev, _ring, _regs, _reset) \
  	(_dev)->ops->rx_ring_setup(_dev, _ring, _regs, _reset)
@@ -784,7 +763,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #define mtk_wed_device_update_msg(_dev, _id, _msg, _len) \
  	(_dev)->ops->msg_update(_dev, _id, _msg, _len)
  #define mtk_wed_device_stop(_dev) (_dev)->ops->stop(_dev)
-@@ -304,6 +312,8 @@
+@@ -308,6 +316,8 @@ static inline bool mtk_wed_is_amsdu_supported(struct mtk_wed_device *dev)
  	(_dev)->ops->msdu_pg_rx_ring_setup(_dev, _ring, _regs)
  #define mtk_wed_device_ind_rx_ring_setup(_dev, _regs) \
  	(_dev)->ops->ind_rx_ring_setup(_dev, _regs)
@@ -793,7 +772,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  #else
  static inline bool mtk_wed_device_active(struct mtk_wed_device *dev)
-@@ -319,7 +329,8 @@
+@@ -325,7 +335,8 @@ static inline bool mtk_wed_device_active(struct mtk_wed_device *dev)
  #define mtk_wed_device_irq_get(_dev, _mask) 0
  #define mtk_wed_device_irq_set_mask(_dev, _mask) do {} while (0)
  #define mtk_wed_device_rx_ring_setup(_dev, _ring, _regs, _reset) -ENODEV
@@ -803,7 +782,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #define mtk_wed_device_update_msg(_dev, _id, _msg, _len) -ENODEV
  #define mtk_wed_device_stop(_dev) do {} while (0)
  #define mtk_wed_device_dma_reset(_dev) do {} while (0)
-@@ -328,6 +339,8 @@
+@@ -334,6 +345,8 @@ static inline bool mtk_wed_device_active(struct mtk_wed_device *dev)
  #define mtk_wed_device_rro_rx_ring_setup(_dev, _ring, _regs) -ENODEV
  #define mtk_wed_device_msdu_pg_rx_ring_setup(_dev, _ring, _regs) -ENODEV
  #define mtk_wed_device_ind_rx_ring_setup(_dev, _regs) -ENODEV
@@ -812,14 +791,3 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif
  
  #endif
---- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
-+++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
-@@ -2604,7 +2604,7 @@
- 		}
- 
- 		if (reason == MTK_PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED)
--			mtk_ppe_check_skb(eth->ppe[ppe_idx], skb, hash);
-+			mtk_ppe_check_skb(eth->ppe[ppe_idx], skb, hash, -1, 0);
- 
- 		skb_record_rx_queue(skb, 0);
- 		napi_gro_receive(napi, skb);

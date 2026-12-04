@@ -1,21 +1,8 @@
-From: Felix Fietkau <nbd@nbd.name>
-Date: Thu, 23 Mar 2023 10:24:11 +0100
-Subject: [PATCH] net: ethernet: mtk_eth_soc: improve keeping track of
- offloaded flows
-
-Unify tracking of L2 and L3 flows. Use the generic list field in struct
-mtk_foe_entry for tracking L2 subflows. Preparation for improving
-flow accounting support.
-
-Signed-off-by: Felix Fietkau <nbd@nbd.name>
----
- drivers/net/ethernet/mediatek/mtk_ppe.c | 162 ++++++++++++------------
- drivers/net/ethernet/mediatek/mtk_ppe.h |  15 +--
- 2 files changed, 86 insertions(+), 91 deletions(-)
-
+diff --git a/drivers/net/ethernet/mediatek/mtk_ppe.c b/drivers/net/ethernet/mediatek/mtk_ppe.c
+index b52f351..049404f 100644
 --- a/drivers/net/ethernet/mediatek/mtk_ppe.c
 +++ b/drivers/net/ethernet/mediatek/mtk_ppe.c
-@@ -479,42 +479,43 @@ int mtk_foe_entry_set_queue(struct mtk_e
+@@ -486,42 +486,43 @@ int mtk_foe_entry_set_queue(struct mtk_eth *eth, struct mtk_foe_entry *entry,
  	return 0;
  }
  
@@ -75,7 +62,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		struct mtk_foe_entry *hwe = mtk_foe_get_entry(ppe, entry->hash);
  
  		hwe->ib1 &= ~MTK_FOE_IB1_STATE;
-@@ -535,7 +536,8 @@ __mtk_foe_entry_clear(struct mtk_ppe *pp
+@@ -542,7 +543,8 @@ __mtk_foe_entry_clear(struct mtk_ppe *ppe, struct mtk_flow_entry *entry)
  	if (entry->type != MTK_FLOW_TYPE_L2_SUBFLOW)
  		return;
  
@@ -85,7 +72,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	kfree(entry);
  }
  
-@@ -551,66 +553,55 @@ static int __mtk_foe_entry_idle_time(str
+@@ -558,68 +560,57 @@ static int __mtk_foe_entry_idle_time(struct mtk_ppe *ppe, u32 ib1)
  		return now - timestamp;
  }
  
@@ -147,9 +134,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		idle = cur_idle;
  		entry->data.ib1 &= ~ib1_ts_mask;
 -		entry->data.ib1 |= ib1 & ib1_ts_mask;
--	}
--}
--
++		entry->data.ib1 |= cur->data.ib1 & ib1_ts_mask;
+ 	}
+ }
+ 
 -static void
 -mtk_flow_entry_update(struct mtk_ppe *ppe, struct mtk_flow_entry *entry)
 -{
@@ -161,8 +149,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 -	if (entry->type == MTK_FLOW_TYPE_L2) {
 -		mtk_flow_entry_update_l2(ppe, entry);
 -		goto out;
-+		entry->data.ib1 |= cur->data.ib1 & ib1_ts_mask;
- 	}
+-	}
 -
 -	if (entry->hash == 0xffff)
 -		goto out;
@@ -178,10 +165,12 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 -
 -out:
 -	spin_unlock_bh(&ppe_lock);
- }
- 
+-}
+-
  static void
-@@ -653,7 +644,8 @@ __mtk_foe_entry_commit(struct mtk_ppe *p
+ __mtk_foe_entry_commit(struct mtk_ppe *ppe, struct mtk_foe_entry *entry,
+ 		       u16 hash)
+@@ -660,7 +651,8 @@ __mtk_foe_entry_commit(struct mtk_ppe *ppe, struct mtk_foe_entry *entry,
  void mtk_foe_entry_clear(struct mtk_ppe *ppe, struct mtk_flow_entry *entry)
  {
  	spin_lock_bh(&ppe_lock);
@@ -191,7 +180,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	spin_unlock_bh(&ppe_lock);
  }
  
-@@ -700,8 +692,8 @@ mtk_foe_entry_commit_subflow(struct mtk_
+@@ -707,8 +699,8 @@ mtk_foe_entry_commit_subflow(struct mtk_ppe *ppe, struct mtk_flow_entry *entry,
  {
  	const struct mtk_soc_data *soc = ppe->eth->soc;
  	struct mtk_flow_entry *flow_info;
@@ -201,7 +190,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u32 ib1_mask = mtk_get_ib1_pkt_type_mask(ppe->eth) | MTK_FOE_IB1_UDP;
  	int type;
  
-@@ -709,30 +701,30 @@ mtk_foe_entry_commit_subflow(struct mtk_
+@@ -716,30 +708,30 @@ mtk_foe_entry_commit_subflow(struct mtk_ppe *ppe, struct mtk_flow_entry *entry,
  	if (!flow_info)
  		return;
  
@@ -242,7 +231,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  void __mtk_ppe_check_skb(struct mtk_ppe *ppe, struct sk_buff *skb, u16 hash)
-@@ -742,9 +734,11 @@ void __mtk_ppe_check_skb(struct mtk_ppe
+@@ -749,9 +741,11 @@ void __mtk_ppe_check_skb(struct mtk_ppe *ppe, struct sk_buff *skb, u16 hash)
  	struct mtk_foe_entry *hwe = mtk_foe_get_entry(ppe, hash);
  	struct mtk_flow_entry *entry;
  	struct mtk_foe_bridge key = {};
@@ -253,41 +242,34 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	int entry_len;
  	u8 *tag;
  
- 	spin_lock_bh(&ppe_lock);
-@@ -752,20 +746,14 @@ void __mtk_ppe_check_skb(struct mtk_ppe
+ #if IS_ENABLED(CONFIG_NET_DSA)
+@@ -773,6 +767,9 @@ void __mtk_ppe_check_skb(struct mtk_ppe *ppe, struct sk_buff *skb, u16 hash)
  	if (FIELD_GET(MTK_FOE_IB1_STATE, hwe->ib1) == MTK_FOE_STATE_BIND)
  		goto out;
  
--	hlist_for_each_entry_safe(entry, n, head, list) {
--		if (entry->type == MTK_FLOW_TYPE_L2_SUBFLOW) {
--			if (unlikely(FIELD_GET(MTK_FOE_IB1_STATE, hwe->ib1) ==
--				     MTK_FOE_STATE_BIND))
--				continue;
--
--			entry->hash = 0xffff;
--			__mtk_foe_entry_clear(ppe, entry);
--			continue;
--		}
 +	entry_len = mtk_flow_entry_match_len(ppe->eth, hwe);
 +	memcpy(&foe, hwe, entry_len);
- 
--		if (found || !mtk_flow_entry_match(ppe->eth, entry, hwe)) {
-+	hlist_for_each_entry_safe(entry, n, head, list) {
-+		if (found ||
-+		    !mtk_flow_entry_match(ppe->eth, entry, &foe, entry_len)) {
- 			if (entry->hash != 0xffff)
--				entry->hash = 0xffff;
-+				__mtk_foe_entry_clear(ppe, entry, false);
++
+ 	hlist_for_each_entry_safe(entry, n, head, list) {
+ 		if (entry->type == MTK_FLOW_TYPE_L2_SUBFLOW) {
+ 			if (entry->hash != hash)
+@@ -783,7 +780,7 @@ void __mtk_ppe_check_skb(struct mtk_ppe *ppe, struct sk_buff *skb, u16 hash)
  			continue;
  		}
  
-@@ -816,9 +804,17 @@ out:
+-		if (found || !mtk_flow_entry_match(ppe->eth, entry, hwe)) {
++		if (found || !mtk_flow_entry_match(ppe->eth, entry, &foe, entry_len)) {
+ 			if (entry->hash == hash)
+ 				entry->hash = 0xffff;
+ 			continue;
+@@ -854,9 +851,17 @@ void __mtk_ppe_check_skb(struct mtk_ppe *ppe, struct sk_buff *skb, u16 hash)
  
  int mtk_foe_entry_idle_time(struct mtk_ppe *ppe, struct mtk_flow_entry *entry)
  {
 -	mtk_flow_entry_update(ppe, entry);
 +	int idle;
-+
+ 
+-	return __mtk_foe_entry_idle_time(ppe, entry->data.ib1);
 +	spin_lock_bh(&ppe_lock);
 +	if (entry->type == MTK_FLOW_TYPE_L2)
 +		mtk_flow_entry_update_l2(ppe, entry);
@@ -295,15 +277,16 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		mtk_flow_entry_update(ppe, entry);
 +	idle = __mtk_foe_entry_idle_time(ppe, entry->data.ib1);
 +	spin_unlock_bh(&ppe_lock);
- 
--	return __mtk_foe_entry_idle_time(ppe, entry->data.ib1);
++
 +	return idle;
  }
  
- int mtk_ppe_prepare_reset(struct mtk_ppe *ppe)
+ /* Seconds since the hardware last hit a matching entry, negative when none */
+diff --git a/drivers/net/ethernet/mediatek/mtk_ppe.h b/drivers/net/ethernet/mediatek/mtk_ppe.h
+index 6fdad66..292a0e9 100644
 --- a/drivers/net/ethernet/mediatek/mtk_ppe.h
 +++ b/drivers/net/ethernet/mediatek/mtk_ppe.h
-@@ -286,7 +286,12 @@ enum {
+@@ -290,7 +290,12 @@ enum {
  
  struct mtk_flow_entry {
  	union {
@@ -317,7 +300,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		struct {
  			struct rhash_head l2_node;
  			struct hlist_head l2_flows;
-@@ -296,13 +301,7 @@ struct mtk_flow_entry {
+@@ -300,13 +305,7 @@ struct mtk_flow_entry {
  	s8 wed_index;
  	u8 ppe_index;
  	u16 hash;
