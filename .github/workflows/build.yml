@@ -51,7 +51,9 @@ jobs:
       - name: Cache toolchain
         uses: actions/cache@v4
         with:
-          path: staging_dir/toolchain-aarch64_cortex-a53_gcc-*
+          path: |
+            staging_dir/host
+            staging_dir/toolchain-aarch64_cortex-a53_gcc-*
           key: toolchain-${{ hashFiles('configs/xg040g.config', 'include/kernel*.mk') }}
           restore-keys: toolchain-
 
@@ -69,7 +71,14 @@ jobs:
           grep -m1 "^CONFIG_TARGET_airoha_an7581_DEVICE" .config || true
 
       - name: Download sources
-        run: make -j$(nproc) download
+        run: |
+          if [ "${{ inputs.mode || 'kernel' }}" = "kernel" ]; then
+            # kernel-only builds need just the target sources (kernel + DTS),
+            # not every package tarball.
+            make -j$(nproc) target/linux/download
+          else
+            make -j$(nproc) download
+          fi
 
       - name: Build host tools
         if: ${{ inputs.mode == 'kernel' || github.event_name == 'push' }}
