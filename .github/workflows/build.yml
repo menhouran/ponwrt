@@ -94,6 +94,15 @@ jobs:
           set -o pipefail
           make -j$(nproc) V=s target/linux/compile 2>&1 | tee /tmp/build.log | tail -n 60
 
+      - name: Show kconfig errors
+        if: failure()
+        run: |
+          # syncconfig errors get buried under thousands of "(NEW)" lines;
+          # pull the real message out of the saved log.
+          grep -vE '\\(NEW\\)' /tmp/build.log 2>/dev/null \
+            | grep -iE 'kconfig|warning:|error|invalid|not found|recursive' \
+            | tail -n 40 || true
+
       - name: Build full image
         if: ${{ inputs.mode == 'image' }}
         run: |
