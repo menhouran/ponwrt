@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 355
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
 
       - name: Free disk space
         run: |
@@ -137,6 +137,6 @@ jobs:
             bin/targets/airoha/an7581/*.bin
             bin/targets/airoha/an7581/*.manifest
             bin/targets/airoha/an7581/sha256sums
-            bin/targets/airoha/an7581/kmods/**/*.apk
+            bin/targets/airoha/an7581/packages/*.apk
           retention-days: 14
           if-no-files-found: warn

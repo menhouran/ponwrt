@@ -75,11 +75,13 @@ jobs:
         env:
           PONWRT_APK_PRIVATE_KEY: ${{ secrets.PONWRT_APK_PRIVATE_KEY }}
         run: |
-          if [ -n "$PONWRT_APK_PRIVATE_KEY" ]; then
-            umask 077
-            printf '%s\n' "$PONWRT_APK_PRIVATE_KEY" > private-key.pem
-            openssl ec -in private-key.pem -pubout -out public-key.pem
+          if [ -z "$PONWRT_APK_PRIVATE_KEY" ]; then
+            echo "ERROR: PONWRT_APK_PRIVATE_KEY secret is not set! Refusing to build unsigned release."
+            exit 1
           fi
+          umask 077
+          printf '%s\n' "$PONWRT_APK_PRIVATE_KEY" > private-key.pem
+          openssl ec -in private-key.pem -pubout -out public-key.pem
 
       - name: Configure ${{ matrix.target }}
         run: |
@@ -96,15 +98,22 @@ jobs:
 
       - name: Pack ${{ matrix.target }}
         run: |
-          mkdir release
+          mkdir -p release
           tar --zstd -cf "release/ponwrt-${{ matrix.target }}.tar.zst" \
             -C bin/targets/airoha "${{ matrix.target }}"
+          # Publish the images on their own as well: a user flashing one board
+          # should not have to unpack a 14 MiB archive of the whole target.
+          cp bin/targets/airoha/${{ matrix.target }}/*.itb release/
+          cp bin/targets/airoha/${{ matrix.target }}/sha256sums release/sha256sums-${{ matrix.target }}
 
       - name: Upload ${{ matrix.target }}
         uses: actions/upload-artifact@v4
         with:
           name: ponwrt-${{ matrix.target }}
-          path: release/*.tar.zst
+          path: |
+            release/*.tar.zst
+            release/*.itb
+            release/sha256sums-${{ matrix.target }}
           if-no-files-found: error
           retention-days: 7
 
@@ -125,7 +134,7 @@ jobs:
 
       - name: Create checksums
         working-directory: release
-        run: sha256sum *.tar.zst > sha256sums
+        run: sha256sum *.tar.zst *.itb > sha256sums
 
       - name: Create GitHub release
         env:
@@ -136,6 +145,7 @@ jobs:
           args=(
             "$RELEASE_TAG"
             release/*.tar.zst
+            release/*.itb
             release/sha256sums
             --repo "$GITHUB_REPOSITORY"
             --target "$GITHUB_SHA"
