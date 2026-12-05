@@ -7,7 +7,7 @@ src-git routing https://github.com/openwrt/routing.git^ea8633da9c461a9bdc62a0323
 src-git telephony https://github.com/openwrt/telephony.git^06feffc2c154993f555b43756ef7db6dd7e58225
 src-git video https://github.com/openwrt/video.git^4616bdc1e5f811e98240ccae387970dcd1f39f8e
 src-git pon_drivers https://github.com/menhouran/openwrt-pon-drivers.git^0b6a4cd82e52dfd9a4cbf948c4cce68a4a7bbf71
-src-git pon_userspace https://github.com/menhouran/openwrt-pon-userspace.git^b3ee0f765659bc6044e26f7954115381ce398b9e
+src-git pon_userspace https://github.com/menhouran/openwrt-pon-userspace.git^d0163f0a2491e349bdaa4594b63a5e0c3b7a0aa1
 #src-git targets https://github.com/openwrt/targets.git
 #src-git oldpackages http://git.openwrt.org/packages.git
 #src-link custom /usr/src/openwrt/custom-feed

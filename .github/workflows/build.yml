@@ -4,16 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "kernel = only target/linux, image = full firmware"
+        description: "pon = PON packages only (minutes), kernel = target/linux, image = full firmware"
         type: choice
-        options: [kernel, image]
-        default: kernel
+        options: [pon, kernel, image]
+        default: pon
       log_tail:
         description: "log lines to print on failure"
         default: "250"
-  push:
-    branches: [kernel-7.3, master]
-    paths-ignore: ["docs/**", "**.md"]
 
 concurrency:
   group: build-${{ github.ref }}-${{ inputs.mode }}
@@ -65,6 +62,18 @@ jobs:
           key: toolchain-${{ hashFiles('configs/xg040g.config', 'include/kernel*.mk') }}
           restore-keys: toolchain-
 
+      - name: Cache target libstd-rust
+        uses: actions/cache@v4
+        with:
+          # libstd for the target is built from the Rust sources single
+          # threaded and takes well over an hour; the resulting sysroot is
+          # only ~174 MiB and is keyed by the flags that produce it.
+          path: |
+            staging_dir/target-aarch64_cortex-a53_musl/usr/lib/rust
+            staging_dir/target-aarch64_cortex-a53_musl/packages/libstd-rust*
+          key: libstd-rust-${{ hashFiles('include/rust-values.mk', 'configs/xg040g.config') }}
+          restore-keys: libstd-rust-
+
       - name: Update feeds
         run: |
           ./scripts/feeds update -a
@@ -78,26 +87,34 @@ jobs:
           grep -E "CONFIG_KERNEL_|LINUX_VERSION" .config | head -5 || true
           grep -m1 "^CONFIG_TARGET_airoha_an7581_DEVICE" .config || true
 
-      - name: Download sources
-        run: |
-          if [ "${{ inputs.mode || 'kernel' }}" = "kernel" ]; then
-            # kernel-only builds need just the target sources (kernel + DTS),
-            # not every package tarball.
-            make -j$(nproc) target/linux/download
-          else
-            make -j$(nproc) download
-          fi
-
       - name: Build host tools
-        if: ${{ inputs.mode == 'kernel' || github.event_name == 'push' }}
+        if: ${{ inputs.mode != 'image' }}
         run: make -j$(nproc) V=s tools/install 2>&1 | tail -n 6
 
       - name: Build toolchain
-        if: ${{ inputs.mode == 'kernel' || github.event_name == 'push' }}
+        if: ${{ inputs.mode != 'image' }}
         run: make -j$(nproc) V=s toolchain/install 2>&1 | tail -n 6
 
+      - name: Download sources
+        if: ${{ inputs.mode == 'pon' }}
+        run: |
+          make -j$(nproc) target/linux/download
+          make -j$(nproc) package/libs/libstd-rust/download
+          make -j$(nproc) package/feeds/pon_userspace/airoha-ponctl/download
+          make -j$(nproc) package/feeds/pon_userspace/airoha-pon-daemons/download
+
+      - name: Build PON packages only
+        if: ${{ inputs.mode == 'pon' }}
+        run: |
+          set -o pipefail
+          make -j$(nproc) V=s \
+            package/libs/libstd-rust/compile \
+            package/feeds/pon_userspace/airoha-ponctl/compile \
+            package/feeds/pon_userspace/airoha-pon-daemons/compile \
+            2>&1 | tee /tmp/build.log | tail -n 40
+
       - name: Build kernel only
-        if: ${{ inputs.mode == 'kernel' || github.event_name == 'push' }}
+        if: ${{ inputs.mode == 'kernel' }}
         run: |
           set -o pipefail
           make -j$(nproc) V=s target/linux/compile 2>&1 | tee /tmp/build.log | tail -n 60
@@ -107,7 +124,7 @@ jobs:
         run: |
           # syncconfig errors get buried under thousands of "(NEW)" lines;
           # pull the real message out of the saved log.
-          grep -vE '\\(NEW\\)' /tmp/build.log 2>/dev/null \
+          grep -vE '\(NEW\)' /tmp/build.log 2>/dev/null \
             | grep -iE 'kconfig|warning:|error|invalid|not found|recursive' \
             | tail -n 40 || true
 
