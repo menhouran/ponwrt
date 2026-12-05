@@ -1,0 +1,22 @@
+From: menhouran <menhouran@example.com>
+Date: Thu, 4 Dec 2026 12:00:00 +0800
+Subject: [PATCH] cfg80211: include linux/hex.h for mac_pton()
+
+Kernel 7.3 moved mac_pton() from linux/kernel.h to linux/hex.h, so the
+definition is no longer visible through the existing include chain.
+
+Signed-off-by: menhouran <menhouran@example.com>
+---
+ net/wireless/sysfs.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/net/wireless/sysfs.c
++++ b/net/wireless/sysfs.c
+@@ -12,6 +12,7 @@
+ #include <linux/netdevice.h>
+ #include <linux/nl80211.h>
+ #include <linux/rtnetlink.h>
++#include <linux/hex.h>
+ #include <net/cfg80211.h>
+ #include "sysfs.h"
+ #include "core.h"

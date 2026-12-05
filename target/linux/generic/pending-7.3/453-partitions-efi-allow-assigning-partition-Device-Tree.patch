@@ -10,7 +10,45 @@ Subject: [PATCH] partitions/efi: allow assigning partition Device Tree node
  #include <linux/slab.h>
  #include "check.h"
  #include "efi.h"
-@@ -715,6 +716,8 @@
+@@ -690,6 +691,37 @@
+ 	}
+ }
+ 
++static struct device_node *find_partition_of_node(struct device_node *partitions_np,
++						  gpt_entry *ptes)
++{
++	char volname[64], partuuid[UUID_STRING_LEN + 1];
++	unsigned int label_max;
++	const char *uuid, *name;
++
++	if (!partitions_np ||
++	    !of_device_is_compatible(partitions_np, "gpt-partitions"))
++		return NULL;
++
++	efi_guid_to_str(&ptes->unique_partition_guid, partuuid);
++	label_max = min(ARRAY_SIZE(volname) - 1,
++			ARRAY_SIZE(ptes->partition_name));
++	utf16_le_to_7bit(ptes->partition_name, label_max, volname);
++
++	for_each_available_child_of_node_scoped(partitions_np, np) {
++		if (!of_property_read_string(np, "uuid", &uuid) &&
++		    strncmp(uuid, partuuid, ARRAY_SIZE(partuuid)))
++			continue;
++
++		if (!of_property_read_string(np, "partname", &name) &&
++		    strncmp(name, volname, ARRAY_SIZE(volname)))
++			continue;
++
++		return np;
++	}
++
++	return NULL;
++}
++
+ /**
+  * efi_partition - scan for GPT partitions
+  * @state: disk parsed partitions
+@@ -715,6 +747,8 @@
  	gpt_entry *ptes = NULL;
  	u32 i;
  	unsigned ssz = queue_logical_block_size(state->disk->queue) / 512;
@@ -19,7 +57,7 @@ Subject: [PATCH] partitions/efi: allow assigning partition Device Tree node
  
  	if (!find_valid_gpt(state, &gpt, &ptes) || !gpt || !ptes) {
  		kfree(gpt);
-@@ -734,7 +737,8 @@
+@@ -734,7 +768,8 @@
  		if (!is_pte_valid(&ptes[i], last_lba(state->disk)))
  			continue;
  
@@ -29,7 +67,7 @@ Subject: [PATCH] partitions/efi: allow assigning partition Device Tree node
  
  		/* If this is a RAID volume, tell md */
  		if (!efi_guidcmp(ptes[i].partition_type_guid, PARTITION_LINUX_RAID_GUID))
-@@ -751,6 +755,7 @@
+@@ -751,6 +786,7 @@
  	}
  	kfree(ptes);
  	kfree(gpt);

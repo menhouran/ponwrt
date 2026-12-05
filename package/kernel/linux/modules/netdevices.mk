@@ -206,8 +206,8 @@ define KernelPackage/libphy
 	   CONFIG_PHYLIB_LEDS=y \
 	   CONFIG_MDIO_BUS
   FILES:=$(LINUX_DIR)/drivers/net/phy/libphy.ko \
-    $(LINUX_DIR)/drivers/net/phy/mdio-bus.ko
-  AUTOLOAD:=$(call AutoLoad,15,libphy mdio-bus,1)
+    $(LINUX_DIR)/drivers/net/phy/mdio_bus.ko
+  AUTOLOAD:=$(call AutoLoad,15,libphy mdio_bus,1)
 endef
 
 define KernelPackage/libphy/description
@@ -662,9 +662,11 @@ define KernelPackage/phy-airoha-en8811h
   SUBMENU:=$(NETWORK_DEVICES_MENU)
   TITLE:=Airoha EN8811H 2.5G Ethernet PHY
   DEPENDS:=+airoha-en8811h-firmware +kmod-libphy
-  KCONFIG:=CONFIG_AIR_EN8811H_PHY
+  KCONFIG:=CONFIG_AIR_EN8811H_PHY \
+	 CONFIG_AIR_PHY_LIB
   FILES:= \
-   $(LINUX_DIR)/drivers/net/phy/air_en8811h.ko
+   $(LINUX_DIR)/drivers/net/phy/air_en8811h.ko \
+   $(LINUX_DIR)/drivers/net/phy/air_phy_lib.ko
   AUTOLOAD:=$(call AutoLoad,18,air_en8811h,1)
 endef
 
