@@ -28,7 +28,15 @@ jobs:
 
       - name: Free disk space
         run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          # A full world build needs 25-30 GiB; the stock runner has ~16.
+          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/az /usr/lib/mono \
+            /usr/local/lib/android /usr/local/lib/node_modules \
+            /usr/local/share/boost /usr/local/.ghcup /usr/share/swift \
+            /opt/hostedtoolcache
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
+          sudo swapoff -a && sudo rm -f /mnt/swapfile /swapfile
+          docker image prune -a -f || true
           df -h /
 
       - name: Install build deps
@@ -107,7 +115,9 @@ jobs:
         if: ${{ inputs.mode == 'image' }}
         run: |
           set -o pipefail
+          df -h / | tail -1
           make -j$(nproc) V=s world 2>&1 | tee /tmp/build.log | tail -n 60
+          df -h / | tail -1
 
       - name: Collect diagnostics
         if: always()

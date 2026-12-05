@@ -39,8 +39,17 @@ jobs:
 
       - name: Free build space
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          # Two full target builds run in this workflow, and the stock runner
+          # only has ~16 GiB free; world needs 25-30 GiB per target.
+          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/az /usr/lib/mono \
+            /usr/local/lib/android /usr/local/lib/node_modules \
+            /usr/local/share/boost /usr/local/.ghcup /usr/share/swift \
+            /opt/hostedtoolcache
           sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
+          sudo swapoff -a && sudo rm -f /mnt/swapfile /swapfile
+          docker image prune -a -f || true
+          df -h /
 
       - name: Install build dependencies
         env:
