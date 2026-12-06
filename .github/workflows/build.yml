@@ -20,6 +20,10 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 355
+    env:
+      # CCACHE_NOCOMPRESS is set by rules.mk, so bound the directory or it
+      # competes with the dl cache for the 10 GB GitHub cache budget.
+      CCACHE_MAXSIZE: 1G
     steps:
       - uses: actions/checkout@v6
 
@@ -53,14 +57,53 @@ jobs:
           key: dl-feeds-${{ hashFiles('feeds.conf.default') }}
           restore-keys: dl-feeds-
 
-      - name: Cache toolchain
+      - name: Compute toolchain fingerprint
+        id: tcfp
+        run: |
+          # toolchain-build.mk names its prepared stamp .prepared with no hash,
+          # so a source change there is invisible to make. Fold the compiler
+          # selection and the tool sources into the cache key instead, and leave
+          # package selections out of it: editing .config must not throw away a
+          # 45-minute GCC build.
+          {
+            grep -E '^CONFIG_(GCC_VERSION|BINUTILS_VERSION|GDB|USE_MUSL|USE_GLIBC|USE_EFI|USE_MOLD|USE_LLVM_HOST|USE_LLVM_BUILD|USE_RUST_TOOLCHAIN|USE_RUST_PREBUILT|USE_RUST_HOST|RUST_TOOLCHAIN_HOST_PATH|ARCH|TARGET_ARCH|TARGET_SUFFIX|KERNEL_ARCH|GCC_|BINUTILS_|NLS)' configs/xg040g.config
+            find tools toolchain include/kernel*.mk include/host*.mk include/toolchain*.mk include/depends.mk \
+              -type f -not -path '*/.git/*' -print0 | xargs -0 sha256sum | LC_ALL=C sort
+          } | sha256sum | cut -c1-24 | sed 's/^/fp=/' >> "$GITHUB_OUTPUT"
+
+      - name: Cache toolchain & host tools
         uses: actions/cache@v4
         with:
+          # Only the stamps and the installed results, not the build trees:
+          # the stamps are what makes make skip the work, and keeping the
+          # multi-GB object trees here would blow the 10 GB repo cache budget
+          # and evict the dl cache.
           path: |
             staging_dir/host
+            staging_dir/hostpkg
             staging_dir/toolchain-aarch64_cortex-a53_gcc-*
-          key: toolchain-${{ hashFiles('configs/xg040g.config', 'include/kernel*.mk') }}
-          restore-keys: toolchain-
+            build_dir/host/stamp
+            build_dir/host/*/.prepared*
+            build_dir/host/*/.configured
+            build_dir/host/*/.built
+            build_dir/hostpkg/stamp
+            build_dir/hostpkg/*/.prepared*
+            build_dir/hostpkg/*/.configured
+            build_dir/hostpkg/*/.built
+            build_dir/toolchain-aarch64_cortex-a53_gcc-*/*/.prepared*
+            build_dir/toolchain-aarch64_cortex-a53_gcc-*/*/.configured
+            build_dir/toolchain-aarch64_cortex-a53_gcc-*/*/.built
+          key: toolchain-v2-${{ steps.tcfp.outputs.fp }}
+          restore-keys: toolchain-v2-
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          # Keyed by the config and the compiler-affecting makefiles so the
+          # entry is reused instead of being re-saved on every run.
+          path: .ccache
+          key: ccache-${{ hashFiles('configs/xg040g.config', 'include/depends.mk') }}
+          restore-keys: ccache-
 
       - name: Cache target libstd-rust
         uses: actions/cache@v4
@@ -71,8 +114,8 @@ jobs:
           path: |
             staging_dir/target-aarch64_cortex-a53_musl/usr/lib/rust
             staging_dir/target-aarch64_cortex-a53_musl/packages/libstd-rust*
-          key: libstd-rust-${{ hashFiles('include/rust-values.mk', 'configs/xg040g.config') }}
-          restore-keys: libstd-rust-
+          key: libstd-rust-v2-${{ hashFiles('include/rust-values.mk', 'package/libs/libstd-rust/**') }}
+          restore-keys: libstd-rust-v2-
 
       - name: Cache kernel objects
         uses: actions/cache@v4
@@ -89,6 +132,29 @@ jobs:
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+
+      - name: Touch restored cache timestamps
+        run: |
+          # A fresh checkout stamps every source file with the current time,
+          # which is newer than the stamps restored from the cache, so make
+          # would redo all of it (the .prepared<content-md5> name matches now
+          # that find_md5 hashes content, but the mtime ordering still fails).
+          # Drop the scratch *_check markers (depends.mk recreates them) and
+          # touch the real stamps in dependency order so each one stays newer
+          # than its own prerequisite.
+          for d in build_dir/host build_dir/hostpkg build_dir/toolchain-* \
+                   staging_dir/host staging_dir/hostpkg staging_dir/toolchain-*; do
+            [ -d "$d" ] || continue
+            find "$d" -name '*_check' -type f -delete 2>/dev/null || true
+            for pat in '.prepared*' '.configured*' '.built'; do
+              find "$d" -name "$pat" -type f -print0 2>/dev/null | xargs -0 -r touch || true
+            done
+          done
+          find staging_dir/host/stamp staging_dir/hostpkg/stamp staging_dir/toolchain-*/stamp \
+               build_dir/host/stamp build_dir/hostpkg/stamp \
+               -type f -print0 2>/dev/null | xargs -0 -r touch || true
+          # Deliberately not touching build_dir/target-*: a package selection
+          # change must still reconfigure and rebuild the kernel modules.
 
       - name: Prepare config
         run: |
@@ -162,6 +228,8 @@ jobs:
       - name: Collect diagnostics
         if: always()
         run: |
+          echo "=== ccache ==="
+          CCACHE_DIR="$PWD/.ccache" ccache -s 2>/dev/null || true
           echo "=== errors ==="
           grep -nE "Error [0-9]|error:|undefined reference|No rule to make|Patch failed|patch.*failed|Hunk #" /tmp/build.log | tail -n ${{ inputs.log_tail || 250 }} || true
           echo "=== tail ==="
