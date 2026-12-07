@@ -1,0 +1,47 @@
+name: publish
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "build run id whose images-* artifact should become a release"
+        required: true
+      tag:
+        description: "release tag (default r<run_number>)"
+        required: false
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download the build's images
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: out
+
+      - name: List what came down
+        run: find out -type f | head -40
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag }}"
+          [ -n "$TAG" ] || TAG="r${{ inputs.run_id }}"
+          # Only the flashable artifacts and their manifests; the recovery
+          # images go with them so a bad flash still has a way back.
+          find out -type f \( -name '*.itb' -o -name '*.manifest' -o -name '*.json' \) \
+            -exec cp {} /tmp/ \;
+          ( cd /tmp && sha256sum *.itb *.manifest > SHA256SUMS )
+          gh release create "$TAG" --repo "${{ github.repository }}" \
+            --title "$TAG" --notes "Images from build run ${{ inputs.run_id }}." \
+            /tmp/*.itb /tmp/*.manifest /tmp/*.json /tmp/SHA256SUMS || \
+          gh release upload "$TAG" --repo "${{ github.repository }}" \
+            --clobber /tmp/*.itb /tmp/*.manifest /tmp/*.json /tmp/SHA256SUMS
