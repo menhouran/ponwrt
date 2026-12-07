@@ -139,7 +139,7 @@ define Device/nokia_valyrian
     kmod-i2c-gpio kmod-iio-richtek-rtq6056 \
     kmod-sfp aeonsemi-as21xxx-firmware \
     kmod-mt7996-firmware airoha-en7581-mt7996-npu-firmware \
-    kmod-usb3 $(AIROHA_USB_STORAGE_PACKAGES)
+    kmod-usb3 $(AIROHA_USB_STORAGE_PACKAGES) $(AIROHA_USB_NET_PACKAGES)
   ARTIFACT/preloader.bin := an7581-preloader nokia_valyrian
   ARTIFACT/bl31-uboot.fip := an7581-bl31-uboot nokia_valyrian
   ARTIFACTS := preloader.bin bl31-uboot.fip
@@ -187,7 +187,7 @@ define Device/fiberhome_hg5585f-common
   DEVICE_PACKAGES := kmod-gpio-button-hotplug kmod-leds-gpio kmod-usb3 \
     kmod-airoha-paged-bosa kmod-airoha-xpon airoha-ponctl airoha-pond \
 	 kmod-mt7915e kmod-mt7916-firmware wpad-openssl \
-	 fitblk nand-utils ubi-utils $(AIROHA_USB_STORAGE_PACKAGES)
+	 fitblk nand-utils ubi-utils $(AIROHA_USB_STORAGE_PACKAGES) $(AIROHA_USB_NET_PACKAGES)
 endef
 
 # Expand FIT rules after DEVICE_DTS so each variant embeds its own DTB.
@@ -270,7 +270,7 @@ define Device/znxt_zn515xg-d
     kmod-airoha-en7572 kmod-airoha-xpon airoha-ponctl airoha-pond \
     kmod-mt7915e kmod-mt7916-firmware znxt-zn515-mt7916-eeprom \
     wpad-openssl \
-    nand-utils ubi-utils $(AIROHA_USB_STORAGE_PACKAGES)
+    nand-utils ubi-utils $(AIROHA_USB_STORAGE_PACKAGES) $(AIROHA_USB_NET_PACKAGES)
   DEVICE_PACKAGES += fitblk
 endef
 TARGET_DEVICES += znxt_zn515xg-d
@@ -334,7 +334,7 @@ define Device/h3c_hm2004-du
 	 kmod-phy-airoha-en8811h kmod-airoha-en7572 kmod-airoha-xpon \
 	 airoha-ponctl airoha-pond \
 	 kmod-mt7915e kmod-mt7916-firmware wpad-openssl \
-	 fitblk nand-utils ubi-utils $(AIROHA_USB_STORAGE_PACKAGES)
+	 fitblk nand-utils ubi-utils $(AIROHA_USB_STORAGE_PACKAGES) $(AIROHA_USB_NET_PACKAGES)
 endef
 TARGET_DEVICES += h3c_hm2004-du
 
@@ -349,7 +349,7 @@ define Device/nokia_xg-040g-md-common
     kmod-phy-airoha-en8811h kmod-regulator-userspace-consumer \
     kmod-usb-ledtrig-usbport kmod-usb3 kmod-airoha-en7572 \
     kmod-airoha-xpon airoha-ponctl airoha-pond \
-    $(AIROHA_USB_STORAGE_PACKAGES)
+    $(AIROHA_USB_STORAGE_PACKAGES) $(AIROHA_USB_NET_PACKAGES)
 endef
 
 define Device/nokia_xg-040g-tf-common
@@ -357,7 +357,7 @@ define Device/nokia_xg-040g-tf-common
   DEVICE_MODEL := XG-040G-TF
   DEVICE_PACKAGES += -kmod-regulator-userspace-consumer \
     -kmod-usb-ledtrig-usbport -kmod-usb3 \
-    $(addprefix -,$(AIROHA_USB_STORAGE_PACKAGES))
+    $(addprefix -,$(AIROHA_USB_STORAGE_PACKAGES) $(AIROHA_USB_NET_PACKAGES))
 endef
 
 define Device/nokia_xg-040g-md-ubi-images
