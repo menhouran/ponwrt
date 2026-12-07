@@ -35,13 +35,15 @@ jobs:
           set -euo pipefail
           TAG="${{ inputs.tag }}"
           [ -n "$TAG" ] || TAG="r${{ inputs.run_id }}"
-          # Only the flashable artifacts and their manifests; the recovery
-          # images go with them so a bad flash still has a way back.
-          find out -type f \( -name '*.itb' -o -name '*.manifest' -o -name '*.json' \) \
-            -exec cp {} /tmp/ \;
-          ( cd /tmp && sha256sum *.itb *.manifest > SHA256SUMS )
+          # Only what can be flashed plus its checksums; the recovery images go
+          # with them so a bad flash still has a way back. Build the list with
+          # find rather than shell globs, since not every device ships a .bin
+          # and an unmatched glob would kill the step.
+          mkdir -p rel
+          find out -type f \( -name '*.itb' -o -name '*.bin' -o -name '*.manifest' \) \
+            -exec cp {} rel/ \;
+          ( cd rel && sha256sum *.itb *.manifest > SHA256SUMS 2>/dev/null || true )
           gh release create "$TAG" --repo "${{ github.repository }}" \
             --title "$TAG" --notes "Images from build run ${{ inputs.run_id }}." \
-            /tmp/*.itb /tmp/*.manifest /tmp/*.json /tmp/SHA256SUMS || \
-          gh release upload "$TAG" --repo "${{ github.repository }}" \
-            --clobber /tmp/*.itb /tmp/*.manifest /tmp/*.json /tmp/SHA256SUMS
+            rel/* || \
+          gh release upload "$TAG" --repo "${{ github.repository }}" --clobber rel/*
