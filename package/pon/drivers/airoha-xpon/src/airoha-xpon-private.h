@@ -184,6 +184,14 @@ struct airoha_xpon_stats {
 	unsigned int mac_error_irq_count;
 	unsigned int rx_mbi_header_overrun_irq_count;
 	unsigned int rx_mbi_payload_overrun_irq_count;
+	unsigned int rx_mbi_overrun_recovery_count;
+	u32 rx_mbi_overrun_last;
+	u32 rx_mbi_overrun_window_events;
+	unsigned long rx_mbi_overrun_since;
+	unsigned long rx_mbi_overrun_last_event;
+	unsigned long rx_mbi_overrun_cooldown_until;
+	bool rx_mbi_overrun_active;
+	bool rx_mbi_overrun_cooldown_active;
 	unsigned int tx_late_error_count;
 	unsigned int tx_resync_count;
 	unsigned int tx_resync_failure_count;
@@ -328,6 +336,14 @@ struct airoha_xpon {
  * Every fifth recovery from attempt 2 also resets SCU; others reset PMA.
  */
 #define AIROHA_XPON_FULL_REINIT_PERIOD 5
+/*
+ * Recover from sustained O5 RX MBI FIFO overrun storms without resetting on
+ * isolated single-IRQ spikes.
+ */
+#define AIROHA_XGPON_RX_MBI_OVERRUN_WINDOW_MS   5000
+#define AIROHA_XGPON_RX_MBI_OVERRUN_QUIET_MS    1000
+#define AIROHA_XGPON_RX_MBI_OVERRUN_MIN_EVENTS  10
+#define AIROHA_XGPON_RX_MBI_OVERRUN_COOLDOWN_MS 60000
 
 static inline u32 airoha_xgpon_read(struct airoha_xpon *xpon, u32 reg)
 {

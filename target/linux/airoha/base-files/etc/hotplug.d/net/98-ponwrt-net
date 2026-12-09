@@ -1,0 +1,4 @@
+#!/bin/sh
+[ "$ACTION" = "add" ] || [ "$ACTION" = "bind" ] || exit 0
+[ -n "$DEVICENAME" ] || exit 0
+[ -x /usr/libexec/ponwrt-net-tuning.sh ] && /usr/libexec/ponwrt-net-tuning.sh netdev "$DEVICENAME" >/dev/null 2>&1

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Keep the PON line configuration across sysupgrade: losing it means losing the
+# operator's registration and having to re-provision the ONU from scratch.
+grep -qxF /etc/config/pon /etc/sysupgrade.conf 2>/dev/null || echo /etc/config/pon >> /etc/sysupgrade.conf
+exit 0
