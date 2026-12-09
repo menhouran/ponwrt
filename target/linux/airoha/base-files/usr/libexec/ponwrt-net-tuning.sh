@@ -1,5 +1,7 @@
 #!/bin/sh
 # PonWrt (Airoha AN7581) 单一网络调优配置源（对齐 Telegram 原版 + Honk/IPTV 兼容）
+# 可选组件（tailscale / honk / mt7916 亲和性）只在对应二进制或硬件存在时才处理：
+# 无 Wi-Fi、未装附加服务的机型不会凭空建 cgroup，也不会调不存在的脚本。
 
 # 若无线接口未开启 AP 隔离与 M2U，同步关闭网桥端口 m2u 与 hairpin，消除 mDNS/组播双份空口回环
 tune_wlan_brport() {
@@ -121,7 +123,13 @@ for irq_num in $(awk '$NF == "mt7915-npu-rx" { gsub(":", "", $1); print $1 }' /p
 done
 
 # 2. 对齐 Telegram 原版 MT7916 四核分离：mt76-tx -> CPU3，6 路 napi/phy0-0 -> CPU0/1/2
-[ -x /usr/libexec/mt7916-cpu-affinity.sh ] && /usr/libexec/mt7916-cpu-affinity.sh || true
+#    无无线硬件（没有 ieee80211 phy）时整段跳过。
+tune_wifi_affinity() {
+    [ -d /sys/class/ieee80211/phy0 ] || return 0
+    [ -x /usr/libexec/mt7916-cpu-affinity.sh ] && /usr/libexec/mt7916-cpu-affinity.sh
+    return 0
+}
+tune_wifi_affinity
 
 # 3. 加载统一 sysctl 并执行全部现存网卡参数调优
 sysctl -p /etc/sysctl.d/99-ponwrt-optimized.conf >/dev/null 2>&1 || true
@@ -130,32 +138,44 @@ for d in /sys/class/net/*; do
     tune_netdev "$(basename "$d")"
 done
 
-# 4. CPU performance、光猫进程 OOM 免疫及 cgroup 内存护栏
+# 4. CPU performance、光猫进程 OOM 免疫及按需服务的 cgroup 内存护栏
 for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
     [ -w "$g" ] && echo performance > "$g" 2>/dev/null || true
 done
 for p in $(pgrep airoha-pond 2>/dev/null); do
     echo -1000 > "/proc/$p/oom_score_adj" 2>/dev/null || true
 done
-# 先确保 cgroup v2 memory 控制器已沿 services 层级逐级激活（避免 S95done 早于 S99honk 执行时写 memory.* 报错）
-if grep -qsw memory /sys/fs/cgroup/cgroup.controllers 2>/dev/null; then
-    mkdir -p /sys/fs/cgroup/services/tailscale
-    for cg in /sys/fs/cgroup /sys/fs/cgroup/services /sys/fs/cgroup/services/tailscale; do
+
+# cgroup v2 的 memory 控制器要沿 services 层级逐级激活，漏一级写 memory.* 就报错（S95done 早于 S99honk 时踩过）
+enable_memory_ctrl() {
+    local cg
+    grep -qsw memory /sys/fs/cgroup/cgroup.controllers 2>/dev/null || return 0
+    for cg in /sys/fs/cgroup /sys/fs/cgroup/services "$1"; do
         echo +memory > "$cg/cgroup.subtree_control" 2>/dev/null || true
     done
-fi
-# 对 tailscale 仅施加软内存高水位 (40MiB) 并取消激进硬杀限制，兼顾低占用与远程接入稳定性
-if [ -d /sys/fs/cgroup/services/tailscale ]; then
-    echo 41943040 > /sys/fs/cgroup/services/tailscale/memory.high 2>/dev/null || true
-    echo max > /sys/fs/cgroup/services/tailscale/memory.max 2>/dev/null || true
-    if [ -d /sys/fs/cgroup/services/tailscale/instance1 ]; then
-        echo 41943040 > /sys/fs/cgroup/services/tailscale/instance1/memory.high 2>/dev/null || true
-        echo max > /sys/fs/cgroup/services/tailscale/instance1/memory.max 2>/dev/null || true
+}
+
+# tailscale / honk 是按需安装的附加服务：只在二进制或既有 cgroup 存在时才建目录、补内存护栏，
+# 不给本机根本没装的包留下空 cgroup。
+tune_optional_services() {
+    local cg
+    if command -v tailscale >/dev/null 2>&1 || [ -d /sys/fs/cgroup/services/tailscale ]; then
+        mkdir -p /sys/fs/cgroup/services/tailscale
+        enable_memory_ctrl /sys/fs/cgroup/services/tailscale
+        # 软高水位 40MiB、硬限放开：平时低占用，又不因瞬时峰值杀掉远程接入
+        for cg in /sys/fs/cgroup/services/tailscale /sys/fs/cgroup/services/tailscale/instance1; do
+            [ -d "$cg" ] || continue
+            echo 41943040 > "$cg/memory.high" 2>/dev/null || true
+            echo max > "$cg/memory.max" 2>/dev/null || true
+        done
+        tailscale set --accept-routes=false 2>/dev/null || true
     fi
-fi
-if [ -d /sys/fs/cgroup/services/honk ]; then
-    echo 134217728 > /sys/fs/cgroup/services/honk/memory.high 2>/dev/null || true
-    echo 167772160 > /sys/fs/cgroup/services/honk/memory.max 2>/dev/null || true
-fi
-tailscale set --accept-routes=false 2>/dev/null || true
+    if [ -d /sys/fs/cgroup/services/honk ] || command -v honk >/dev/null 2>&1; then
+        mkdir -p /sys/fs/cgroup/services/honk
+        enable_memory_ctrl /sys/fs/cgroup/services/honk
+        echo 134217728 > /sys/fs/cgroup/services/honk/memory.high 2>/dev/null || true
+        echo 167772160 > /sys/fs/cgroup/services/honk/memory.max 2>/dev/null || true
+    fi
+}
+tune_optional_services
 exit 0
