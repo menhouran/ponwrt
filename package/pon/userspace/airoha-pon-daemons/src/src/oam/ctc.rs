@@ -693,6 +693,60 @@ mod tests {
     }
 
     #[test]
+    fn loid_auth_frame_pads_loid_right_and_password_left() {
+        // CTC carries the LOID right-aligned in a 24-byte field (zero-padded
+        // on the left) and the password left-aligned in 12 bytes. A short
+        // LOID that lands left-aligned is rejected by the OLT even though
+        // the digits are correct, so the wire layout is pinned here rather
+        // than left to whatever a refactor produces.
+        let mut session = CtcSession::new();
+        let mut config = OamConfig::default();
+        config.loid = b"0519050777447346".to_vec();
+        config.loid_password = b"secret".to_vec();
+
+        // AUTH_REQUEST with the LOID+password type encoded as length 0x0101.
+        let request = [AUTH_REQUEST, 0x01, 0x01];
+        let outcome = session
+            .handle_authentication(&request, &config)
+            .expect("valid LOID auth request");
+
+        let frame = outcome.response.expect("auth response frame");
+        // Org header: 3-byte OUI + opcode, then the auth payload.
+        assert_eq!(frame[3], OPCODE_AUTHENTICATION);
+        let body = &frame[4..];
+        assert_eq!(body[0], AUTH_RESPONSE);
+        assert_eq!(u16::from_be_bytes([body[1], body[2]]), 0x0025);
+        assert_eq!(body[3], AUTH_TYPE_LOID_PASSWORD);
+
+        let mut expected_loid = vec![0u8; 8];
+        expected_loid.extend_from_slice(&config.loid);
+        assert_eq!(&body[4..28], &expected_loid[..]);
+        let mut expected_pw = config.loid_password.clone();
+        expected_pw.resize(12, 0);
+        assert_eq!(&body[28..40], &expected_pw[..]);
+        assert_eq!(body.len(), 40);
+    }
+
+    #[test]
+    fn loid_longer_than_field_is_truncated_not_shifted() {
+        // A LOID longer than 24 bytes cannot shift the password field;
+        // fixed_width_right keeps the first 24 bytes so the frame length
+        // (and therefore the parser on the far side) stays stable.
+        let mut session = CtcSession::new();
+        let mut config = OamConfig::default();
+        config.loid = vec![0x41u8; 30];
+        config.loid_password = b"pw".to_vec();
+
+        let outcome = session
+            .handle_authentication(&[AUTH_REQUEST, 0x01, 0x01], &config)
+            .expect("valid LOID auth request");
+        let frame = outcome.response.expect("auth response frame");
+        let body = &frame[4..];
+        assert_eq!(&body[4..28], &[0x41u8; 24][..]);
+        assert_eq!(&body[28..30], b"pw");
+    }
+
+    #[test]
     fn unsupported_set_records_the_exact_leaf_and_result() {
         let mut session = CtcSession::new();
         let request = [EXTENDED_ATTRIBUTE, 0x00, 0x22, 0x01, 0x00, 0x00];

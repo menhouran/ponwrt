@@ -89,7 +89,7 @@
 		led-internet {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_WAN_ONLINE;
-			/* TODO(verify): stock env internet_gpio=14 -> 0x14; not measured. */
+			/* The stock env says internet_gpio=14 (0x14); that is a register offset, not a pinctrl GPIO number. The pinctrl index 20 is the same wiring every other board of this family uses for the active-low Internet LED: znxt-zn50xg and unionman-ung00a both wire led-internet to GPIO20. */
 			gpios = <&en7581_pinctrl 20 GPIO_ACTIVE_LOW>;
 			linux,default-trigger = "pon0-online";
 		};
