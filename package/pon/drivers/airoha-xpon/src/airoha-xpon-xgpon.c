@@ -5,6 +5,7 @@
 #include <linux/delay.h>
 #include <linux/iopoll.h>
 #include <linux/jiffies.h>
+#include <linux/minmax.h>
 #include <linux/moduleparam.h>
 #include <linux/workqueue.h>
 
@@ -17,6 +18,30 @@ module_param(xgpon_rx_overrun_recovery, bool, 0644);
 MODULE_PARM_DESC(
 	xgpon_rx_overrun_recovery,
 	"Reset the XG-PON MAC epoch when O5 RX MBI FIFO overrun storms persist");
+
+/*
+ * Storm profile: defaults come from the AN7581 bring-up, 10 events inside 5 s
+ * with 1 s of quiet closing the window, and 60 s between resets so a
+ * persistent storm cannot thrash the MAC. Exposed so a line with different
+ * burst behaviour can be retuned without a kernel rebuild.
+ */
+static unsigned int xgpon_rx_overrun_window_ms =
+	AIROHA_XGPON_RX_MBI_OVERRUN_WINDOW_MS;
+module_param(xgpon_rx_overrun_window_ms, uint, 0644);
+MODULE_PARM_DESC(xgpon_rx_overrun_window_ms,
+		 "Minimum storm span in ms before the MAC epoch is reset");
+
+static unsigned int xgpon_rx_overrun_min_events =
+	AIROHA_XGPON_RX_MBI_OVERRUN_MIN_EVENTS;
+module_param(xgpon_rx_overrun_min_events, uint, 0644);
+MODULE_PARM_DESC(xgpon_rx_overrun_min_events,
+		 "Overrun IRQs required inside the window to trigger a reset");
+
+static unsigned int xgpon_rx_overrun_cooldown_ms =
+	AIROHA_XGPON_RX_MBI_OVERRUN_COOLDOWN_MS;
+module_param(xgpon_rx_overrun_cooldown_ms, uint, 0644);
+MODULE_PARM_DESC(xgpon_rx_overrun_cooldown_ms,
+		 "Minimum ms between two overrun-triggered MAC epoch resets");
 
 static void airoha_xpon_xgpon_reset_rx_overrun_window(struct airoha_xpon *xpon)
 {
@@ -782,9 +807,16 @@ static bool
 airoha_xpon_xgpon_check_rx_mbi_overrun_locked(struct airoha_xpon *xpon)
 {
 	unsigned long now = jiffies;
+	unsigned int window_ms, min_events, cooldown_ms;
 	u32 total, delta;
 
 	lockdep_assert_held(&xpon->state_lock);
+
+	window_ms = clamp_val(READ_ONCE(xgpon_rx_overrun_window_ms), 500U, 60000U);
+	min_events =
+		clamp_val(READ_ONCE(xgpon_rx_overrun_min_events), 1U, 100000U);
+	cooldown_ms = clamp_val(READ_ONCE(xgpon_rx_overrun_cooldown_ms), 0U,
+				600000U);
 
 	total = READ_ONCE(xpon->stats.rx_mbi_header_overrun_irq_count) +
 	        READ_ONCE(xpon->stats.rx_mbi_payload_overrun_irq_count);
@@ -820,18 +852,15 @@ airoha_xpon_xgpon_check_rx_mbi_overrun_locked(struct airoha_xpon *xpon)
 
 	if (!xpon->stats.rx_mbi_overrun_active ||
 	    xpon->stats.rx_mbi_overrun_cooldown_active ||
-	    xpon->stats.rx_mbi_overrun_window_events <
-	            AIROHA_XGPON_RX_MBI_OVERRUN_MIN_EVENTS ||
-	    time_before(now,
-	                xpon->stats.rx_mbi_overrun_since +
-	                        msecs_to_jiffies(
-	                                AIROHA_XGPON_RX_MBI_OVERRUN_WINDOW_MS)))
+	    xpon->stats.rx_mbi_overrun_window_events < min_events ||
+	    time_before(now, xpon->stats.rx_mbi_overrun_since +
+	                         msecs_to_jiffies(window_ms)))
 		return false;
 
 	xpon->stats.rx_mbi_overrun_recovery_count++;
 	xpon->stats.rx_mbi_overrun_cooldown_active = true;
 	xpon->stats.rx_mbi_overrun_cooldown_until =
-		now + msecs_to_jiffies(AIROHA_XGPON_RX_MBI_OVERRUN_COOLDOWN_MS);
+		now + msecs_to_jiffies(cooldown_ms);
 	dev_warn(
 		xpon->dev,
 		"sustained O5 RX MBI FIFO overrun storm (%u events over %u ms); resetting XG-PON MAC epoch (recovery %u)\n",
