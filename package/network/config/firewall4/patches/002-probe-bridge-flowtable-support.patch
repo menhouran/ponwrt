@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PonWrt <ponwrt@localhost>
+Date: Wed, 10 Dec 2026 18:10:00 +0800
+Subject: [PATCH] firewall4: probe for kernel bridge flowtable support
+
+001-add-bridge-flowtable-support.patch emits a bridge-family flowtable
+whenever any bridge port exists. Kernels built without the bridge
+fastpath series (nf_flowtable_type for NFPROTO_BRIDGE, i.e. the 675-0x
+pending patches on 6.18) reject that rule with ENOENT, which aborts the
+whole ruleset load -- with flow_offloading enabled the router then runs
+with no firewall and no NAT at all.
+
+Probe the kernel with a scratch bridge flowtable before resolving bridge
+devices, so the offload block is only generated where it can load.
+Software and hardware offloading through the inet flowtable are
+unaffected.
+
+Signed-off-by: PonWrt <ponwrt@localhost>
+---
+--- a/root/usr/share/ucode/fw4.uc
++++ b/root/usr/share/ucode/fw4.uc
+@@ -618,10 +618,18 @@
+ 		return false;
+ 	},
+ 
++	supports_bridge_flowtable: function() {
++		let probe = "add table bridge fw4-bridge-probe; " +
++			"add flowtable bridge fw4-bridge-probe fb { " +
++				"hook ingress priority 0; devices = { lo }; }";
++		let cmd = sprintf("/usr/sbin/nft -c '%s' 2>/dev/null", probe);
++		return (system(cmd) == 0);
++	},
++
+ 	resolve_bridge_devices: function(devices) {
+ 		let bridge_devs = [];
+ 
+-		if (!length(devices))
++		if (!length(devices) || !this.supports_bridge_flowtable())
+ 			return bridge_devs;
+ 
+ 		let devstatus = {};

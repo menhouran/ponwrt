@@ -7,6 +7,10 @@ case "${DEVICENAME}" in
 	*) exit 0 ;;
 esac
 
+# Kernels without bridge flowtable support (no NFPROTO_BRIDGE fastpath)
+# cannot load the table at all; fw4 probes this too, but skip cheaply here.
+nft -c "add table bridge fw4-probe; add flowtable bridge fw4-probe fb { hook ingress priority 0; devices = { lo }; }" 2>/dev/null || exit 0
+
 nft list flowtable bridge fw4 fb 2>/dev/null | grep -qw "\"${DEVICENAME}\"" && exit 0
 
 (
