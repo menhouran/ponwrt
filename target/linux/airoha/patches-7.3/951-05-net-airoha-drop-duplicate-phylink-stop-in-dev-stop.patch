@@ -1,0 +1,32 @@
+From: PonWrt <ponwrt@localhost>
+Subject: [PATCH] net: airoha: drop duplicate phylink_stop() in airoha_dev_stop
+
+airoha_dev_stop() calls phylink_stop() twice: once at the top and once
+just before phylink_disconnect_phy(). The first call already halts the
+PHY (phy_stop() sets state to PHY_HALTED and stops the state machine),
+so the second call trips
+
+  WARNING: at phy_stop+0x124/0x184
+     called from state HALTED
+    ...
+    airoha_dev_stop+0x164/0x1d0
+
+  drivers/net/phy/phy.c:1670
+
+on every `ip link set lan1 down`. mac/phylink teardown between the two
+calls does not need the PHY stopped again.
+
+Remove the trailing phylink_stop() and keep the disconnect.
+
+Signed-off-by: PonWrt <ponwrt@localhost>
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -2571,6 +2571,5 @@ static int airoha_dev_stop(struct net_device *netdev)
+ 	if (netdev->features & NETIF_F_LRO)
+ 		airoha_dev_lro_disable(dev);
+ 
+-	phylink_stop(dev->phylink);
+ 	if (dev->phylink)
+ 		phylink_disconnect_phy(dev->phylink);
+ 
