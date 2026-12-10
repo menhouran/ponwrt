@@ -1,0 +1,44 @@
+From: PonWrt <ponwrt@localhost>
+Subject: [PATCH] watchdog: airoha: accept timeouts above the raw hardware maximum
+
+The AN7581 watchdog counter is 32 bits wide and ticks at half the bus
+rate, so at 300 MHz bus it tops out just under 29 s. The driver reported
+only max_timeout, which makes the watchdog core reject anything larger:
+
+  init: WDT failed to set timeout 30s: Invalid argument
+  procd: WDT failed to set timeout 30s: Invalid argument
+
+procd hardcodes 30 s, so on this SoC the watchdog was never armed at all.
+
+Advertise max_hw_heartbeat_ms instead: the core then accepts larger
+timeouts, keeps pinging within the hardware limit (every ~14 s here) and
+the timer still fires in time. Clamp the programmed load value so a
+timeout large enough to overflow the 32-bit counter cannot wrap around
+into a near-instant reset.
+
+Signed-off-by: PonWrt <ponwrt@localhost>
+---
+--- a/drivers/watchdog/airoha_wdt.c
++++ b/drivers/watchdog/airoha_wdt.c
+@@ -59,7 +59,8 @@ static int airoha_wdt_start(struct watchdog_device *wdog_dev)
+ 	val = readl(airoha_wdt->base + TIMER_CTRL);
+ 	val |= (WDT_TIMER_ENABLE | WDT_ENABLE | WDT_TIMER_INTERRUPT);
+ 	writel(val, airoha_wdt->base + TIMER_CTRL);
+-	val = wdog_dev->timeout * airoha_wdt->wdt_freq;
++	val = min_t(u64, (u64)wdog_dev->timeout * airoha_wdt->wdt_freq,
++		    FIELD_MAX(WDT_TIMER_VAL));
+ 	writel(val, airoha_wdt->base + WDT_TIMER_LOAD_VALUE);
+ 
+ 	return 0;
+@@ -157,6 +158,12 @@ static int airoha_wdt_probe(struct platform_device *pdev)
+ 	/* Bus 300MHz, watchdog 150MHz, 28 seconds */
+ 	wdog_dev->max_timeout = FIELD_MAX(WDT_TIMER_VAL) / airoha_wdt->wdt_freq;
++	/*
++	 * Report the hardware ceiling as a heartbeat limit rather than a
++	 * timeout limit so that callers asking for the usual 30 s are served
++	 * by the core's keepalive worker instead of being rejected.
++	 */
++	wdog_dev->max_hw_heartbeat_ms = wdog_dev->max_timeout * 1000;
+ 	wdog_dev->parent = dev;
+ 
+ 	watchdog_set_drvdata(wdog_dev, airoha_wdt);

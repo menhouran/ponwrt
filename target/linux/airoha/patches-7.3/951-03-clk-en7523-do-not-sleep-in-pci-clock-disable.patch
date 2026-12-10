@@ -1,0 +1,31 @@
+From: PonWrt <ponwrt@localhost>
+Subject: [PATCH] clk: en7523: do not sleep in the PCIe clock disable callback
+
+clk_ops.disable runs with the per-clock enable spinlock held, so
+en7581_pci_disable() may not call usleep_range(). Doing so trips
+
+  BUG: scheduling while atomic: swapper/0/1/0x00000002
+  usleep_range_state+0xb8/0xec
+  en7581_pci_disable+0x38/0x40
+  clk_disable_unused_subtree+0x80/0xc8
+
+during clk_disable_unused() on every boot, followed by "initcall
+clk_disable_unused returned with preemption imbalance".
+
+The delay only gives the reference clock time to settle, so busy-wait
+for the same millisecond instead.
+
+Signed-off-by: PonWrt <ponwrt@localhost>
+---
+--- a/drivers/clk/clk-en7523.c
++++ b/drivers/clk/clk-en7523.c
+@@ -1080,7 +1080,8 @@ static void en7581_pci_disable(struct clk_hw *hw)
+ 
+ 	mask = REG_PCI_CONTROL_REFCLK_EN0 | REG_PCI_CONTROL_REFCLK_EN1;
+ 	regmap_clear_bits(map, REG_PCI_CONTROL, mask);
+-	usleep_range(1000, 2000);
++	/* .disable runs under clk_enable_lock: sleeping is not allowed here. */
++	mdelay(1);
+ }
+ 
+ static const struct regmap_config en7523_clk_regmap_config = {
